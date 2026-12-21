@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>課題(1)：行動軌跡を描く（コード2の応用）</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; color: #102c49; }
+    h1 { font-size: 1.5rem; }
+    #map { height: 500px; max-height: 65vh; width: 100%; }
+    button { font: inherit; padding: 8px 12px; margin: 4px 4px 10px 0; }
+    #info { margin: 6px 0; font-weight: bold; }
+    #json { width: 100%; height: 110px; font-family: monospace; box-sizing: border-box; }
+    /* 経由地点の番号付きマーカー */
+    .wp { width: 26px; height: 26px; border-radius: 50%; background: #FF00FF; color: #fff;
+          border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5);
+          font: bold 13px/22px sans-serif; text-align: center; transform: translateY(50%); }
+    .wp.start { background: #2e7d32; }
+    .wp.goal  { background: #c62828; }
+    .runner { font-size: 28px; transform: translateY(50%); }
+  </style>
+</head>
+<body>
+  <nav><a href="index.html">演習一覧に戻る</a></nav>
+  <h1>課題(1)：行動軌跡を描く</h1>
+  <p>
+    初期表示は例（コード2の4点）の軌跡です。<b>「自分で描く」</b>を押して地図をクリックすると、
+    クリックした順に点が追加され、線で結ばれます（自分の行動軌跡を入力できます）。
+  </p>
+  <button onclick="startDraw()">自分で描く（最初から）</button>
+  <button onclick="undoPoint()">1点戻す</button>
+  <button onclick="resetSample()">例に戻す</button>
+  <button onclick="playRoute()">軌跡をたどる</button>
+  <button onclick="showJson()">座標を書き出す</button>
+  <p id="info" aria-live="polite"></p>
+  <div id="maps-key-panel"></div>
+  <div id="map"></div>
+  <textarea id="json" readonly placeholder="「座標を書き出す」を押すと、軌跡の座標配列がここに表示されます（コードの SAMPLE_PATH に貼り付けて再利用できます）"></textarea>
+
+  <script>
+    // ---- 行動軌跡の座標（例）。自分の軌跡に書き換えてもよい -----------------
+    // ※公開リポジトリに自宅など個人が特定できる座標は載せないこと
+    const SAMPLE_PATH = [
+      {lat:38.348484,  lng:140.839695},
+      {lat:38.3444747, lng:140.8352201},
+      {lat:38.3353998, lng:140.8395371},
+      {lat:38.3342597, lng:140.8532995}
+    ];
+
+    let map, line, markers = [], path = [], runner = null, animId = null, drawing = false;
+
+    function initMap() {
+      map = new google.maps.Map(document.getElementById("map"), {
+        center: SAMPLE_PATH[0], zoom: 15, mapId: "DEMO_MAP_ID"
+      });
+
+      // コード2と同じ Polyline。矢印アイコンを加えて進行方向を分かりやすくした
+      line = new google.maps.Polyline({
+        map: map, path: [],
+        strokeColor: "#FF00FF", strokeWeight: 5, strokeOpacity: 0.85,
+        icons: [{
+          icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3,
+                  strokeColor: "#ffffff", fillColor: "#7b1fa2", fillOpacity: 1 },
+          offset: "50%", repeat: "90px"
+        }]
+      });
+
+      // 地図クリックで点を追加（「自分で描く」モードのとき）
+      map.addListener("click", e => {
+        if (!drawing) return;
+        path.push({lat: e.latLng.lat(), lng: e.latLng.lng()});
+        render(false);
+      });
+
+      resetSample();
+    }
+
+    // 距離（m）：ハーサイン公式（geometryライブラリ不要）
+    function dist(a, b) {
+      const R = 6371000, rad = Math.PI / 180;
+      const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+      const h = Math.sin(dLat/2)**2 +
+                Math.cos(a.lat*rad) * Math.cos(b.lat*rad) * Math.sin(dLng/2)**2;
+      return 2 * R * Math.asin(Math.sqrt(h));
+    }
+
+    // 軌跡・マーカー・情報表示をまとめて描き直す
+    function render(fit) {
+      stopRun();
+      line.setPath(path);
+      markers.forEach(m => m.map = null);
+      markers = path.map((p, i) => {
+        const el = document.createElement("div");
+        el.className = "wp" + (i === 0 ? " start" : (i === path.length - 1 && i > 0 ? " goal" : ""));
+        el.textContent = i === 0 ? "S" : (i === path.length - 1 ? "G" : i);
+        return new google.maps.marker.AdvancedMarkerElement({
+          map: map, position: p, content: el,
+          title: (i + 1) + "点目：" + p.lat.toFixed(5) + ", " + p.lng.toFixed(5)
+        });
+      });
+      let total = 0;
+      for (let i = 1; i < path.length; i++) total += dist(path[i-1], path[i]);
+      document.getElementById("info").textContent =
+        "地点数：" + path.length + " 点 / 総距離：約 " + (total / 1000).toFixed(2) + " km" +
+        (drawing ? "（地図をクリックして点を追加）" : "");
+      if (fit && path.length > 1) {
+        const b = new google.maps.LatLngBounds();
+        path.forEach(p => b.extend(p));
+        map.fitBounds(b, 60);
+      }
+    }
+
+    function resetSample() { drawing = false; path = SAMPLE_PATH.slice(); render(true); }
+    function startDraw()   { drawing = true;  path = [];                  render(false); }
+    function undoPoint()   { if (path.length) { path.pop(); render(false); } }
+
+    function showJson() {
+      document.getElementById("json").value =
+        "const SAMPLE_PATH = " + JSON.stringify(path.map(p => ({
+          lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6)
+        })), null, 2) + ";";
+    }
+
+    // 軌跡に沿ってマーカーを動かす（各区間を距離に比例した時間で補間）
+    function playRoute() {
+      if (path.length < 2) return;
+      stopRun();
+      const el = document.createElement("div");
+      el.className = "runner"; el.textContent = "🚶";
+      runner = new google.maps.marker.AdvancedMarkerElement({
+        map: map, position: path[0], content: el, zIndex: 999
+      });
+      const seg = [], tot = path.slice(1).reduce((s, p, i) => {
+        const d = dist(path[i], p); seg.push(d); return s + d;
+      }, 0);
+      const duration = 8000, t0 = performance.now();
+      (function step(now) {
+        let d = Math.min((now - t0) / duration, 1) * tot, i = 0;
+        while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+        const r = seg[i] ? Math.min(d / seg[i], 1) : 1, a = path[i], b = path[i+1];
+        runner.position = {lat: a.lat + (b.lat - a.lat) * r, lng: a.lng + (b.lng - a.lng) * r};
+        if (now - t0 < duration) animId = requestAnimationFrame(step);
+      })(t0);
+    }
+    function stopRun() {
+      if (animId) cancelAnimationFrame(animId);
+      animId = null;
+      if (runner) { runner.map = null; runner = null; }
+    }
+  </script>
+  <!-- Demo Keyはブラウザ内に保持し、公開HTMLには記述しない -->
+  <script src="./maps-loader.js"></script>
+</body>
+</html>
